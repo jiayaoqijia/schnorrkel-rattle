@@ -1,0 +1,136 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Merlin's transcripts, as the Rust crate `merlin` 3.0.0 has them in `src/transcript.rs`: messages go in under a
+//! label, and challenges come out, each one depending on all that went in before.
+//!
+//! `merlin` panics when a message is longer than `u32::MAX` bytes, since its length goes in as 4 bytes. Here that is
+//! a `requires` of each function.
+
+use crate::strobe::Strobe128;
+use std::marker::Model;
+
+/// A transcript. Contracts see the STROBE state, as `specs.Strobe`.
+#[derive(Clone, Copy)]
+pub struct Transcript {
+    strobe: Strobe128,
+    ghost fits: { specs.Fits strobe },
+}
+
+impl Model for Transcript {
+    ghost Value = { specs.Strobe };
+    ghost Transcript = { λ strobe. strobe };
+}
+
+/// A length as 4 bytes, the lowest first.
+fn le32(n: usize) -> [u8; 4]
+    requires { n < 2 ^ 32 }
+    ensures { result ≡ specs.le32 n }
+{
+    (n as u32).to_le_bytes()
+}
+
+impl Transcript {
+    /// A transcript for the protocol `label`.
+    pub fn new(label: &[u8]) -> Transcript
+        requires { length label.now < 2 ^ 32 }
+        ensures { result ≡ specs.transcript_new label.now }
+    {
+        let mut t = Transcript { strobe: Strobe128::new(b"Merlin v1.0") };
+        t.append_message(b"dom-sep", label);
+        t
+    }
+
+    /// Appends `message` under `label`.
+    pub fn append_message(&mut self, label: &[u8], message: &[u8])
+        requires { length message.now < 2 ^ 32 }
+        ensures { self.new ≡ specs.append_message self.old label.now message.now }
+    {
+        let size = le32(message.len());
+        self.strobe.meta_ad(label, false);
+        self.strobe.meta_ad(&size, true);
+        self.strobe.ad(message, false);
+    }
+
+    /// Fills `dest` with a challenge under `label`, which depends on all that the transcript has taken.
+    pub fn challenge_bytes(&mut self, label: &[u8], dest: &mut [u8])
+        requires { length dest.old < 2 ^ 32 }
+        ensures { length dest.new ≡ length dest.old }
+        ensures out { dest.new ≡ (specs.challenge_bytes self.old label.now (length dest.old)).out }
+        ensures after { self.new ≡ (specs.challenge_bytes self.old label.now (length dest.old)).after }
+    {
+        let size = le32(dest.len());
+        self.strobe.meta_ad(label, false);
+        self.strobe.meta_ad(&size, true);
+        self.strobe.prf(dest, false);
+    }
+
+    /// A copy of the state, for secret numbers that depend on the transcript and on secrets.
+    pub fn build_rng(&self) -> TranscriptRngBuilder
+        ensures { result ≡ self.now }
+    {
+        TranscriptRngBuilder { strobe: self.strobe }
+    }
+}
+
+/// A copy of a transcript that takes secrets. Contracts see its STROBE state.
+#[derive(Clone, Copy)]
+pub struct TranscriptRngBuilder {
+    strobe: Strobe128,
+    ghost fits: { specs.Fits strobe },
+}
+
+impl Model for TranscriptRngBuilder {
+    ghost Value = { specs.Strobe };
+    ghost TranscriptRngBuilder = { λ strobe. strobe };
+}
+
+impl TranscriptRngBuilder {
+    /// Takes `witness`, a secret, under `label`.
+    pub fn rekey_with_witness_bytes(self, label: &[u8], witness: &[u8]) -> TranscriptRngBuilder
+        requires { length witness.now < 2 ^ 32 }
+        ensures { result ≡ specs.rekey_with_witness_bytes self label.now witness.now }
+    {
+        let mut b = self;
+        let size = le32(witness.len());
+        b.strobe.meta_ad(label, false);
+        b.strobe.meta_ad(&size, true);
+        b.strobe.key(witness, false);
+        b
+    }
+
+    /// Takes 32 random bytes. `merlin` takes them from the `rng` that the caller gives.
+    pub fn finalize(self, random: &[u8; 32]) -> TranscriptRng
+        ensures { result ≡ specs.finalize self random.now }
+    {
+        let mut b = self;
+        b.strobe.meta_ad(b"rng", false);
+        b.strobe.key(random, false);
+        TranscriptRng { strobe: b.strobe }
+    }
+}
+
+/// Random bytes from a transcript, its secrets and the random bytes. Contracts see its STROBE state.
+#[derive(Clone, Copy)]
+pub struct TranscriptRng {
+    strobe: Strobe128,
+    ghost fits: { specs.Fits strobe },
+}
+
+impl Model for TranscriptRng {
+    ghost Value = { specs.Strobe };
+    ghost TranscriptRng = { λ strobe. strobe };
+}
+
+impl TranscriptRng {
+    pub fn fill_bytes(&mut self, dest: &mut [u8])
+        requires { length dest.old < 2 ^ 32 }
+        ensures { length dest.new ≡ length dest.old }
+        ensures out { dest.new ≡ (specs.fill_bytes self.old (length dest.old)).out }
+        ensures after { self.new ≡ (specs.fill_bytes self.old (length dest.old)).after }
+    {
+        let size = le32(dest.len());
+        self.strobe.meta_ad(&size, false);
+        self.strobe.prf(dest, false);
+    }
+}

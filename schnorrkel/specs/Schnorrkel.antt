@@ -1,0 +1,178 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Schnorr signatures on Ristretto255 with Merlin transcripts, as the Rust crate `schnorrkel` 0.11.5 makes and checks
+-- them: `src/keys.rs`, `src/context.rs` and `src/sign.rs`. Points are those of `Lemmas.Curve`, the curve of Ed25519
+-- with its group law; `point_bytes` is the Ristretto255 encoding of `Ristretto.antt`.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.schnorrkel.specs use
+    Strobe, affine, append_message, challenge_bytes, equal, fill_bytes, finalize, order, rekey_with_witness_bytes,
+    secret_number, sha512, transcript_new
+from Rattle.schnorrkel.specs.Lemmas.Curve use Spot, join, opposite, spot
+from Rattle.schnorrkel.specs.Lemmas.Multiples use mult
+from Rattle.schnorrkel.specs.Lemmas.Signing use base_spot
+from Rattle.schnorrkel.specs.Ristretto use ristretto_decode, ristretto_encode
+from native.Bool use leb
+from native.List use drop, get_or, take
+from std.Bool use Bool
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- ---- Labels
+
+-- "SigningContext"
+abbrev pub signing_context_label : List ℕ
+signing_context_label = [ 83, 105, 103, 110, 105, 110, 103, 67, 111, 110, 116, 101, 120, 116 ]
+
+-- "sign-bytes"
+abbrev pub sign_bytes_label : List ℕ
+sign_bytes_label = [ 115, 105, 103, 110, 45, 98, 121, 116, 101, 115 ]
+
+-- "proto-name"
+abbrev pub proto_name_label : List ℕ
+proto_name_label = [ 112, 114, 111, 116, 111, 45, 110, 97, 109, 101 ]
+
+-- "Schnorr-sig"
+abbrev pub schnorr_sig_label : List ℕ
+schnorr_sig_label = [ 83, 99, 104, 110, 111, 114, 114, 45, 115, 105, 103 ]
+
+-- "sign:pk"
+abbrev pub sign_pk_label : List ℕ
+sign_pk_label = [ 115, 105, 103, 110, 58, 112, 107 ]
+
+-- "sign:R"
+abbrev pub sign_R_label : List ℕ
+sign_R_label = [ 115, 105, 103, 110, 58, 82 ]
+
+-- "sign:c"
+abbrev pub sign_c_label : List ℕ
+sign_c_label = [ 115, 105, 103, 110, 58, 99 ]
+
+-- "signing"
+abbrev pub signing_label : List ℕ
+signing_label = [ 115, 105, 103, 110, 105, 110, 103 ]
+
+-- "ExpandSecretKeys"
+abbrev pub expand_label : List ℕ
+expand_label = [ 69, 120, 112, 97, 110, 100, 83, 101, 99, 114, 101, 116, 75, 101, 121, 115 ]
+
+-- "mini"
+abbrev pub mini_label : List ℕ
+mini_label = [ 109, 105, 110, 105 ]
+
+-- "sk"
+abbrev pub sk_label : List ℕ
+sk_label = [ 115, 107 ]
+
+-- "no"
+abbrev pub no_label : List ℕ
+no_label = [ 110, 111 ]
+
+-- ---- Points as bytes
+
+abbrev pub point_bytes : Spot → List ℕ
+point_bytes a = ristretto_encode (affine a.x a.y)
+
+-- The point of 32 bytes, if they are one
+abbrev pub decode_spot : List ℕ → Option Spot
+decode_spot bytes = elim (ristretto_decode bytes) [ | none ↦ none | some P ↦ some (spot P.X P.Y) ]
+
+-- ---- Keys (`src/keys.rs`)
+
+-- A secret key: its secret number, below the order, and 32 bytes for its nonces
+pub record Secret : Type 0 where
+  pub key : ℕ
+  pub nonce : List ℕ
+
+-- `MiniSecretKey::expand_ed25519`: the secret number of Ed25519, divided by the cofactor 8, and the second half of the
+-- hash
+abbrev pub expand_ed25519 : List ℕ → Secret
+expand_ed25519 mini = record { key = secret_number mini / 8; nonce = drop 32 (sha512 mini) }
+
+-- `MiniSecretKey::expand_uniform`
+abbrev pub expand_uniform : List ℕ → Secret
+expand_uniform mini =
+    let t = append_message (transcript_new expand_label) mini_label mini in
+    let key = challenge_bytes t sk_label 64 in
+    let nonce = challenge_bytes key.after no_label 32 in
+    record { key = of_little_endian key.out % order; nonce = nonce.out }
+
+-- A public key: its bytes, and its point
+pub record Public : Type 0 where
+  pub bytes : List ℕ
+  pub point : Spot
+
+abbrev pub public_of : ℕ → Public
+public_of key = record { bytes = point_bytes (mult key base_spot); point = mult key base_spot }
+
+-- ---- Transcripts (`src/context.rs`)
+
+-- `signing_context(context).bytes(message)`
+abbrev pub signing_context : List ℕ → Strobe
+signing_context context = append_message (transcript_new signing_context_label) [] context
+
+abbrev pub signing_transcript : List ℕ → List ℕ → Strobe
+signing_transcript context message = append_message (signing_context context) sign_bytes_label message
+
+-- What signing and verifying add before the challenge: the protocol's name and the public key
+abbrev pub with_key : Strobe → List ℕ → Strobe
+with_key t key = append_message (append_message t proto_name_label schnorr_sig_label) sign_pk_label key
+
+-- k, from the transcript and R
+abbrev pub challenge : Strobe → List ℕ → ℕ
+challenge t R = of_little_endian (challenge_bytes (append_message t sign_R_label R) sign_c_label 64).out % order
+
+-- r, from the transcript, the nonce of the secret key and 32 random bytes (`witness_scalar`)
+abbrev pub witness : Strobe → List ℕ → List ℕ → ℕ
+witness t nonce random =
+    of_little_endian (fill_bytes (finalize (rekey_with_witness_bytes t signing_label nonce) random) 64).out % order
+
+-- ---- Signatures (`src/sign.rs`)
+
+-- R, and s below the order
+pub record Sig : Type 0 where
+  pub R : List ℕ
+  pub s : ℕ
+
+-- The 64 bytes: R, then s with its highest bit set, which marks a signature of schnorrkel
+abbrev pub signature_bytes : Sig → List ℕ
+signature_bytes sig = sig.R ++ little_endian 32 (sig.s + 2 ^ 255)
+
+-- `SecretKey::sign` with these random bytes
+abbrev pub sign : Secret → Strobe → List ℕ → List ℕ → Sig
+sign secret t key random =
+    let t1 = with_key t key in
+    let r = witness t1 secret.nonce random in
+    let R = point_bytes (mult r base_spot) in
+    record { R = R; s = (r + challenge t1 R * secret.key) % order }
+
+-- `PublicKey::verify`: [k](-A) + [s]B, encoded, has to be R.
+abbrev pub verifies : Public → Strobe → Sig → Bool
+verifies public t sig =
+    let k = challenge (with_key t public.bytes) sig.R in
+    equal (point_bytes (join (mult k (opposite public.point)) (mult sig.s base_spot))) sig.R
+
+-- ---- Bytes
+
+-- `SecretKey::to_bytes`: the secret number, then the nonce
+abbrev pub secret_bytes : Secret → List ℕ
+secret_bytes secret = little_endian 32 secret.key ++ secret.nonce
+
+-- Whether the second half of 64 bytes has its highest bit set
+abbrev pub marked : List ℕ → Bool
+marked bytes = leb (2 ^ 255) (of_little_endian (drop 32 bytes))
+
+-- `Signature::from_bytes` of marked bytes, before it looks at the range of s
+abbrev pub signature_of : List ℕ → Sig
+signature_of bytes = record { R = take 32 bytes; s = of_little_endian (drop 32 bytes) - 2 ^ 255 }
+
+-- The key that `PublicKey::from_bytes` gives, if the bytes are a point
+abbrev pub public_of_bytes : List ℕ → Option Public
+public_of_bytes bytes = elim (decode_spot bytes) [ | none ↦ none | some a ↦ some (record { bytes = bytes; point = a }) ]
+
+-- A secret key and its public key, which `Keypair` keeps side by side without a check that they belong together
+pub record Pair : Type 0 where
+  pub secret : Secret
+  pub public : Public

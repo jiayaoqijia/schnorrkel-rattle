@@ -1,0 +1,27 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The example's inputs are short enough for Merlin, which counts in 32 bits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.example.crate.needs use
+    main-signing_context-requires-goal, main-bytes-requires-goal, main-println!verify_simple-requires-goal, main-println!verify_simple-2-requires-goal
+from native.List use length-replicate
+
+pub ruleset default_tactic = (auto)
+
+pub main-signing_context-requires {𝓁} : main-signing_context-requires-goal {𝓁}
+main-signing_context-requires known = omega
+
+pub main-bytes-requires {𝓁} : main-bytes-requires-goal {𝓁}
+main-bytes-requires known = omega
+
+pub main-println!verify_simple-requires {𝓁} : main-println!verify_simple-requires-goal {𝓁}
+main-println!verify_simple-requires known = record { unnamed-1 = omega; unnamed-2 = omega }
+
+pub main-println!verify_simple-2-requires {𝓁} : main-println!verify_simple-2-requires-goal {𝓁}
+main-println!verify_simple-2-requires known = record { unnamed-1 = omega; unnamed-2 = omega }

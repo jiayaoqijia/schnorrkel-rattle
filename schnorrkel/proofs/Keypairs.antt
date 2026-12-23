@@ -1,0 +1,146 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Keys: expanding, the public key, and keys as bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Keypairs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Sequences.Slice use Gets
+from Rattle.schnorrkel.crate.needs use
+    keys-impl-MiniSecretKey-expand-returns-clause-ed25519-goal, keys-impl-MiniSecretKey-expand-returns-clause-uniform-goal,
+    keys-impl-MiniSecretKey-expand_ed25519-returns-goal, keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-ed25519-goal,
+    keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-uniform-goal,
+    keys-impl-MiniSecretKey-expand_to_public-returns-clause-ed25519-goal,
+    keys-impl-MiniSecretKey-expand_to_public-returns-clause-uniform-goal,
+    keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-2-requires-goal,
+    keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-requires-goal,
+    keys-impl-MiniSecretKey-expand_uniform-returns-goal, keys-impl-PublicKey-from_bytes-invariant_of-result-goal,
+    keys-impl-SecretKey-to_public-invariant_of-result-goal, keys-impl-SecretKey-to_public-returns-goal
+from Rattle.schnorrkel.specs use Point, affine, of_little_endian, order, secret_number, sha512
+from Rattle.schnorrkel.specs.Lemmas.Curve use Fine, Spot, spot
+from Rattle.schnorrkel.specs.Lemmas.Multiples use mult, mult-fine
+from Rattle.schnorrkel.specs.Lemmas.Ristretto use decode-fine
+from Rattle.schnorrkel.specs.Lemmas.Signing use base-fine, base_spot
+from Rattle.schnorrkel.specs.Limbs use words
+from native.List use drop, length-replicate, take
+from RattleGenerated.Prelude use inl, inr
+from std.List use List
+from std.Option use Option, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What `as_array` and `unwrap` give together
+pub got : {A : Type 0} (F : Type 0) (P : A → Type 0) (o : Option A) (r : A) → Gets F P o → o ≡ some r → P r
+got F P o r g e = (subst (Gets F P) e g).1
+
+-- A point with Z = 1, from the x and y of a point of the curve
+pub at-fits : (P : Point) (x y : ℕ) (a : Spot) → P ≡ affine x y → x ≡ a.x → y ≡ a.y → Fine a
+    → (P ≡ affine P.X P.Y) × Fine (spot P.X P.Y)
+at-fits P x y a e ex ey f = rw (e, ex, ey) (refl, f)
+
+pub at-spot : (P : Point) (x y : ℕ) (a : Spot) → P ≡ affine x y → x ≡ a.x → y ≡ a.y → spot P.X P.Y ≡ a
+at-spot P x y a e ex ey = rw (e, ex, ey) refl
+
+-- ---- Expanding
+
+pub keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-requires {𝓁} :
+    keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-requires-goal {𝓁}
+keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 64 0)
+
+pub keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-2-requires {𝓁} :
+    keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-2-requires-goal {𝓁}
+keys-impl-MiniSecretKey-expand_uniform-challenge_bytes-2-requires known = grind only (length-replicate {A = ℕ} 32 0)
+
+pub keys-impl-MiniSecretKey-expand_uniform-returns {𝓁} : keys-impl-MiniSecretKey-expand_uniform-returns-goal {𝓁}
+keys-impl-MiniSecretKey-expand_uniform-returns known =
+    cc (known.new-t.ensures.value, known.append_message.ensures.value, known.challenge_bytes.ensures.out,
+      known.challenge_bytes.ensures.after, known.challenge_bytes-2.ensures.out, known.reduce.ensures.value,
+      known.fields_of-self.is)
+
+-- 1/8 modulo the order, times a multiple of 8
+eighth : (m : ℕ) → m < order
+    → (0 + 8 * m * words 0x6106e529e2dc2f79 0x7d39db37d1cdad0 0 0x600000000000000) % order ≡ m
+eighth m small = omega
+
+clamped : (w0 w1 w2 w3 : ℕ) → w0 < 2 ^ 64 → w1 < 2 ^ 64 → w2 < 2 ^ 64 → w3 < 2 ^ 64
+    → (0 + words (w0 / 8 * 8) w1 w2 (w3 % (1 * 2 ^ 62 % 2 ^ 64) + 1 * 2 ^ 62 % 2 ^ 64)
+        * words 0x6106e529e2dc2f79 0x7d39db37d1cdad0 0 0x600000000000000) % order
+      ≡ (words w0 w1 w2 w3 / 8 * 8 % 2 ^ 254 + 2 ^ 254) / 8
+clamped w0 w1 w2 w3 b0 b1 b2 b3 =
+    let m = (words w0 w1 w2 w3 / 8 * 8 % 2 ^ 254 + 2 ^ 254) / 8 in
+    let whole : words (w0 / 8 * 8) w1 w2 (w3 % (1 * 2 ^ 62 % 2 ^ 64) + 1 * 2 ^ 62 % 2 ^ 64) ≡ 8 * m = omega in
+    rw whole (eighth m omega)
+
+pub keys-impl-MiniSecretKey-expand_ed25519-returns {𝓁} : keys-impl-MiniSecretKey-expand_ed25519-returns-goal {𝓁}
+unfolding secret_number
+keys-impl-MiniSecretKey-expand_ed25519-returns known =
+    let n = known.fields_of-n in
+    let r = known.ranges-fields_of-n in
+    let hash = known.SHA512-hash.result in
+    let low : known.unwrap.result.now ≡ take 32 hash =
+      got _ _ _ _ known.as_array.ensures.value known.unwrap.ensures.value ∙ known.split_at-low.ensures.front in
+    let high : known.unwrap-2.result.now ≡ drop 32 hash =
+      got _ _ _ _ known.as_array-2.ensures.value known.unwrap-2.ensures.value ∙ known.split_at-low.ensures.rest in
+    let loaded : words n.w0 n.w1 n.w2 n.w3 ≡ of_little_endian (take 32 hash) =
+      sym known.fields_of-n.is ∙ known.load-n.ensures.value ∙ ap of_little_endian low in
+    let key = known.mul_add.ensures.value ∙ clamped n.w0 n.w1 n.w2 n.w3 r.n-w0 r.n-w1 r.n-w2 r.n-w3
+      ∙ ap (λ v. (v / 8 * 8 % 2 ^ 254 + 2 ^ 254) / 8) loaded in
+    cc (key, high, known.SHA512-hash.ensures.value, known.fields_of-self.is)
+
+pub keys-impl-MiniSecretKey-expand-returns-clause-uniform {𝓁} :
+    keys-impl-MiniSecretKey-expand-returns-clause-uniform-goal {𝓁}
+keys-impl-MiniSecretKey-expand-returns-clause-uniform known is =
+    elim known.match-mode.branch [
+      | inl way ↦ way.value-is ∙ way.expand_uniform.ensures.value
+      | inr way ↦ absurd (cc (is, way.in-Ed25519.is))
+    ]
+
+pub keys-impl-MiniSecretKey-expand-returns-clause-ed25519 {𝓁} :
+    keys-impl-MiniSecretKey-expand-returns-clause-ed25519-goal {𝓁}
+keys-impl-MiniSecretKey-expand-returns-clause-ed25519 known is =
+    elim known.match-mode.branch [
+      | inl way ↦ absurd (cc (is, way.in-Uniform.is))
+      | inr way ↦ way.value-is ∙ way.expand_ed25519.ensures.value
+    ]
+
+pub keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-uniform {𝓁} :
+    keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-uniform-goal {𝓁}
+keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-uniform known is = cc (known.expand.ensures.uniform is, known.to_keypair.ensures.value)
+
+pub keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-ed25519 {𝓁} :
+    keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-ed25519-goal {𝓁}
+keys-impl-MiniSecretKey-expand_to_keypair-returns-clause-ed25519 known is = cc (known.expand.ensures.ed25519 is, known.to_keypair.ensures.value)
+
+pub keys-impl-MiniSecretKey-expand_to_public-returns-clause-uniform {𝓁} :
+    keys-impl-MiniSecretKey-expand_to_public-returns-clause-uniform-goal {𝓁}
+keys-impl-MiniSecretKey-expand_to_public-returns-clause-uniform known is = cc (known.expand.ensures.uniform is, known.to_public.ensures.value)
+
+pub keys-impl-MiniSecretKey-expand_to_public-returns-clause-ed25519 {𝓁} :
+    keys-impl-MiniSecretKey-expand_to_public-returns-clause-ed25519-goal {𝓁}
+keys-impl-MiniSecretKey-expand_to_public-returns-clause-ed25519 known is = cc (known.expand.ensures.ed25519 is, known.to_public.ensures.value)
+
+-- ---- The public key
+
+pub keys-impl-SecretKey-to_public-invariant_of-result {𝓁} : keys-impl-SecretKey-to_public-invariant_of-result-goal {𝓁}
+keys-impl-SecretKey-to_public-invariant_of-result known =
+    let key = known.fields_of-self.key in
+    let a = mult key base_spot in
+    let fine = mult-fine key base_spot base-fine in
+    let e = known.encode_affine-bytes.ensures.value known.multiple_of_base.result a known.short.ensures.value fine
+      known.multiple_of_base.ensures.value in
+    record { fits = at-fits known.at.result _ _ a known.at.ensures.value e.1 e.2 fine }
+
+pub keys-impl-SecretKey-to_public-returns {𝓁} : keys-impl-SecretKey-to_public-returns-goal {𝓁}
+keys-impl-SecretKey-to_public-returns known =
+    let key = known.fields_of-self.key in
+    let a = mult key base_spot in
+    let fine = mult-fine key base_spot base-fine in
+    let e = known.encode_affine-bytes.ensures.value known.multiple_of_base.result a known.short.ensures.value fine
+      known.multiple_of_base.ensures.value in
+    let point = at-spot known.at.result _ _ a known.at.ensures.value e.1 e.2 in
+    cc (e.0, point, known.fields_of-self.is)
+
+pub keys-impl-PublicKey-from_bytes-invariant_of-result {𝓁} : keys-impl-PublicKey-from_bytes-invariant_of-result-goal {𝓁}
+keys-impl-PublicKey-from_bytes-invariant_of-result known =
+    record { fits = decode-fine known.in-Some.field-0.now known.in-Some-decode.field-0 (sym known.decode.ensures.value ∙ known.in-Some-decode.is) }

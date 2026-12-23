@@ -1,0 +1,46 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- `keccakf_bytes`, which schnorrkel-rattle added: one permutation of 200 bytes.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Whole ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_xor, ℕ, ◌*◌, ◌+◌, ◌-◌
+from Rattle.tiny_keccak.crate.needs use keccakf_bytes-returns-goal
+from Rattle.tiny_keccak.crate.proofs.Giving use length-to_bytes
+from Rattle.tiny_keccak.specs.Fips use keccak_f, lane, lanes, of_bytes, to_bytes, xor
+from Rattle.tiny_keccak.specs.Internal use paste
+from native.Bits use zero-bit_xor
+from native.List use drop, drop-length, length, replicate, take, take-length
+from std.List use List, [], append-nil, ◌++◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The lanes of no bytes, xored with others, are those others.
+pub xor-zero : (B : List ℕ) → xor (replicate 25 0) (of_bytes B) ≡ of_bytes B
+unfolding replicate
+xor-zero B = simp (zero-bit_xor) refl
+
+-- 200 bytes, with no zeros after them
+pub filled : (st : List ℕ) → length st ≡ 200 → st ++ replicate (200 - length st) 0 ≡ st
+unfolding replicate
+filled st size = rw size (append-nil st)
+
+-- Bytes written over all of a list of the same length
+pub pasted : (old new : List ℕ) → length old ≡ length new → paste 0 old (take (length new) new) ≡ new
+pasted old new size =
+    let e : 0 + length old ≡ length old = omega in
+    rw (take-length new, ← size, e, drop-length old) (append-nil new)
+
+pub keccakf_bytes-returns {𝓁} : keccakf_bytes-returns-goal {𝓁}
+keccakf_bytes-returns known =
+    let st = known.args.st.old in
+    let size = known.ranges.st-length in
+    let a = known.borrow-absorb_block.new in
+    let state : a ≡ keccak_f (of_bytes st) =
+      known.absorb_block.ensures.value ∙ ap (λ s. keccak_f (xor (replicate 25 0) (of_bytes s))) (filled st size)
+        ∙ ap keccak_f (xor-zero st) in
+    let long : length (to_bytes a) ≡ 200 = length-to_bytes a ∙ ap (λ n. 8 * n) known.ranges-returned-a.a-length in
+    let whole : take 200 (to_bytes a) ≡ take (length (to_bytes a)) (to_bytes a) = ap (λ n. take n (to_bytes a)) (sym long) in
+    known.put_lanes.ensures.value ∙ ap (paste 0 st) whole ∙ pasted st (to_bytes a) (size ∙ sym long)
+      ∙ ap to_bytes state

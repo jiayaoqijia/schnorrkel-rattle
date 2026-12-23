@@ -1,0 +1,286 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keys, as in `schnorrkel`'s `src/keys.rs`: `MiniSecretKey`, `SecretKey`, `PublicKey` and `Keypair`.
+
+use std::marker::Model;
+
+use sha512::SHA512;
+
+use crate::bytes::{load, store};
+use crate::error::SignatureError;
+use crate::point::{Extended, at, multiple_of_base};
+use crate::ristretto::{decode, encode_affine};
+use crate::scalar::{Number, ZERO, mul_add, reduce};
+use crate::transcript::Transcript;
+
+ghost {
+    from Rattle.schnorrkel.specs.Schnorrkel use
+        Pair, Public, Secret, decode_spot, expand_ed25519, expand_uniform, public_of, public_of_bytes, secret_bytes
+};
+ghost { from Rattle.schnorrkel.specs.Lemmas.Curve use Fine, spot };
+ghost { from Rattle.schnorrkel.specs use affine, of_little_endian };
+ghost { from native.List use drop, take };
+ghost { from std.Option use none, some };
+
+/// How many bytes a `MiniSecretKey` has.
+pub const MINI_SECRET_KEY_LENGTH: usize = 32;
+/// How many bytes a `SecretKey` has: the secret number, then the nonce.
+pub const SECRET_KEY_LENGTH: usize = 64;
+/// How many bytes a `PublicKey` has.
+pub const PUBLIC_KEY_LENGTH: usize = 32;
+/// How many bytes a `Keypair` has.
+pub const KEYPAIR_LENGTH: usize = 96;
+
+/// 1/8 modulo the order of the group.
+const EIGHTH: Number = Number { w0: 0x6106e529e2dc2f79, w1: 0x7d39db37d1cdad0, w2: 0, w3: 0x600000000000000 };
+
+/// The 32 bytes from which a secret key is expanded. A contract sees the bytes.
+#[derive(Clone, Copy)]
+pub struct MiniSecretKey {
+    bytes: [u8; 32],
+}
+
+impl Model for MiniSecretKey {
+    ghost Value = { List ℕ };
+    ghost MiniSecretKey = { λ bytes. bytes };
+}
+
+/// How a `MiniSecretKey` is expanded.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ExpansionMode {
+    /// By a Merlin transcript, the default of `schnorrkel`.
+    Uniform,
+    /// By SHA-512, as Ed25519 does, with the secret number divided by the cofactor 8.
+    Ed25519,
+}
+
+/// A secret number below the order, and 32 bytes from which the nonces of signatures are drawn.
+#[derive(Clone, Copy)]
+pub struct SecretKey {
+    pub(crate) key: Number,
+    pub(crate) nonce: [u8; 32],
+    ghost reduced: { key < specs.order },
+}
+
+impl Model for SecretKey {
+    ghost Value = { Secret };
+    ghost SecretKey = { λ key nonce. record { key = key; nonce = nonce } };
+}
+
+/// A public key: its 32 bytes, and its point, kept with Z = 1 so that a contract can see it as a point of the curve.
+#[derive(Clone, Copy)]
+pub struct PublicKey {
+    pub(crate) bytes: [u8; 32],
+    pub(crate) point: Extended,
+    ghost fits: { (point ≡ affine point.X point.Y) × Fine (spot point.X point.Y) },
+}
+
+impl Model for PublicKey {
+    ghost Value = { Public };
+    ghost PublicKey = { λ bytes point. record { bytes = bytes; point = spot point.X point.Y } };
+}
+
+/// A secret key and a public key. As in `schnorrkel`, nothing checks that they belong together.
+#[derive(Clone, Copy)]
+pub struct Keypair {
+    pub secret: SecretKey,
+    pub public: PublicKey,
+}
+
+impl Model for Keypair {
+    ghost Value = { Pair };
+    ghost Keypair = { λ secret public. record { secret = secret; public = public } };
+}
+
+impl MiniSecretKey {
+    /// The key of exactly 32 bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<MiniSecretKey, SignatureError>
+        ensures {
+            elim result [
+              | Ok key ↦ (length bytes.now ≡ 32) × (key ≡ bytes.now)
+              | Err error ↦ (length bytes.now ≢ 32) × (error ≡ types.BytesLengthError)
+            ]
+        }
+    {
+        match bytes.as_array() {
+            Some(bytes) => Ok(MiniSecretKey { bytes: *bytes }),
+            None => Err(SignatureError::BytesLengthError),
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32]
+        ensures { result ≡ self.now }
+    {
+        self.bytes
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32]
+        ensures { result.now ≡ self.now }
+    {
+        &self.bytes
+    }
+
+    /// 32 bytes from the system's generator. The program ends if it has none.
+    #[partial]
+    #[unconfined]
+    pub fn generate() -> MiniSecretKey {
+        let mut bytes = [0u8; 32];
+        if getrandom::fill(&mut bytes).is_err() {
+            panic!("getrandom::fill() failed.");
+        }
+        MiniSecretKey { bytes }
+    }
+
+    /// The secret key by a Merlin transcript: labels "ExpandSecretKeys", "mini", "sk" and "no".
+    fn expand_uniform(&self) -> SecretKey
+        ensures { result ≡ expand_uniform self.now }
+    {
+        let mut t = Transcript::new(b"ExpandSecretKeys");
+        t.append_message(b"mini", &self.bytes);
+        let mut wide = [0u8; 64];
+        t.challenge_bytes(b"sk", &mut wide);
+        let mut nonce = [0u8; 32];
+        t.challenge_bytes(b"no", &mut nonce);
+        SecretKey { key: reduce(&wide), nonce }
+    }
+
+    /// The secret key as Ed25519 makes it, with the secret number divided by 8. The source has no branch and no
+    /// place in memory that depends on the key.
+    fn expand_ed25519(&self) -> SecretKey
+        ensures { result ≡ expand_ed25519 self.now }
+    {
+        let hash = SHA512(&self.bytes);
+        let (low, high) = hash.split_at(32);
+        let n = load(low.as_array().unwrap());
+        let clamped = Number { w0: n.w0 / 8 * 8, w1: n.w1, w2: n.w2, w3: n.w3 % (1 << 62) + (1 << 62) };
+        SecretKey { key: mul_add(clamped, EIGHTH, ZERO), nonce: *high.as_array().unwrap() }
+    }
+
+    pub fn expand(&self, mode: ExpansionMode) -> SecretKey
+        ensures uniform { mode ≡ types.Uniform → result ≡ expand_uniform self.now }
+        ensures ed25519 { mode ≡ types.Ed25519 → result ≡ expand_ed25519 self.now }
+    {
+        match mode {
+            ExpansionMode::Uniform => self.expand_uniform(),
+            ExpansionMode::Ed25519 => self.expand_ed25519(),
+        }
+    }
+
+    pub fn expand_to_keypair(&self, mode: ExpansionMode) -> Keypair
+        ensures uniform {
+            mode ≡ types.Uniform → result ≡ record { secret = expand_uniform self.now; public = public_of (expand_uniform self.now).key }
+        }
+        ensures ed25519 {
+            mode ≡ types.Ed25519 → result ≡ record { secret = expand_ed25519 self.now; public = public_of (expand_ed25519 self.now).key }
+        }
+    {
+        self.expand(mode).to_keypair()
+    }
+
+    pub fn expand_to_public(&self, mode: ExpansionMode) -> PublicKey
+        ensures uniform { mode ≡ types.Uniform → result ≡ public_of (expand_uniform self.now).key }
+        ensures ed25519 { mode ≡ types.Ed25519 → result ≡ public_of (expand_ed25519 self.now).key }
+    {
+        self.expand(mode).to_public()
+    }
+}
+
+impl SecretKey {
+    /// The key of 64 bytes: a secret number below the order, then the nonce.
+    pub fn from_bytes(bytes: &[u8]) -> Result<SecretKey, SignatureError>
+        ensures {
+            elim result [
+              | Ok key ↦
+                (length bytes.now ≡ 64)
+                × (key ≡ record { key = of_little_endian (take 32 bytes.now); nonce = drop 32 bytes.now })
+              | Err error ↦
+                ((length bytes.now ≢ 64) × (error ≡ types.BytesLengthError))
+                ⊎ ((length bytes.now ≡ 64) × (specs.order ≤ of_little_endian (take 32 bytes.now))
+                   × (error ≡ types.ScalarFormatError))
+            ]
+        }
+    {
+        let Some(bytes) = bytes.as_array::<64>() else { return Err(SignatureError::BytesLengthError) };
+        let (low, high) = bytes.split_at(32);
+        let key = load(low.as_array().unwrap());
+        if !key.is_reduced() {
+            return Err(SignatureError::ScalarFormatError);
+        }
+        Ok(SecretKey { key, nonce: *high.as_array().unwrap() })
+    }
+
+    pub fn to_bytes(&self) -> [u8; 64]
+        ensures { result ≡ secret_bytes self.now }
+    {
+        let mut bytes = [0; 64];
+        let (low, high) = bytes.split_at_mut(32);
+        low.copy_from_slice(&store(self.key));
+        high.copy_from_slice(&self.nonce);
+        bytes
+    }
+
+    /// A secret number from 64 bytes of the system's generator, reduced, and 32 more bytes for the nonce, as
+    /// `SecretKey::generate` draws them. The program ends if the system has no random bytes.
+    #[partial]
+    #[unconfined]
+    pub fn generate() -> SecretKey {
+        let mut wide = [0u8; 64];
+        let mut nonce = [0u8; 32];
+        if getrandom::fill(&mut wide).is_err() || getrandom::fill(&mut nonce).is_err() {
+            panic!("getrandom::fill() failed.");
+        }
+        SecretKey { key: reduce(&wide), nonce }
+    }
+
+    /// The public key: the secret number times the base point. The source has no branch and no place in memory that
+    /// depends on the secret number.
+    pub fn to_public(&self) -> PublicKey
+        ensures { result ≡ public_of self.now.key }
+    {
+        let (bytes, x, y) = encode_affine(multiple_of_base(self.key).short());
+        PublicKey { bytes, point: at(x, y) }
+    }
+
+    pub fn to_keypair(self) -> Keypair
+        ensures { result ≡ record { secret = self; public = public_of self.key } }
+    {
+        let public = self.to_public();
+        Keypair { secret: self, public }
+    }
+}
+
+impl PublicKey {
+    /// The key of 32 bytes that are the encoding of a point of Ristretto255.
+    pub fn from_bytes(bytes: &[u8]) -> Result<PublicKey, SignatureError>
+        ensures {
+            elim result [
+              | Ok key ↦ (length bytes.now ≡ 32) × (public_of_bytes bytes.now ≡ some key)
+              | Err error ↦
+                ((length bytes.now ≢ 32) × (error ≡ types.BytesLengthError))
+                ⊎ ((length bytes.now ≡ 32) × (decode_spot bytes.now ≡ none) × (error ≡ types.PointDecompressionError))
+            ]
+        }
+    {
+        let Some(bytes) = bytes.as_array::<32>() else { return Err(SignatureError::BytesLengthError) };
+        match decode(bytes) {
+            Some(point) => Ok(PublicKey { bytes: *bytes, point }),
+            None => Err(SignatureError::PointDecompressionError),
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32]
+        ensures { result ≡ self.now.bytes }
+    {
+        self.bytes
+    }
+}
+
+impl Keypair {
+    /// A secret key from `SecretKey::generate`, and its public key.
+    #[partial]
+    #[unconfined]
+    pub fn generate() -> Keypair {
+        SecretKey::generate().to_keypair()
+    }
+}

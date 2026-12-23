@@ -1,0 +1,103 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Signing and verifying: each step of the code is the step of the spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Signatures ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌, ◌^◌
+from Rattle.schnorrkel.crate.needs use
+    sign-impl-Keypair-sign_with_randomness-returns-goal, sign-impl-PublicKey-verify-challenge_bytes-requires-goal,
+    sign-impl-PublicKey-verify-returns-goal, sign-impl-PublicKey-verify-sum_of_multiples-requires-goal,
+    sign-impl-PublicKey-verify_simple-returns-goal, sign-impl-SecretKey-sign_with_randomness-challenge_bytes-requires-goal,
+    sign-impl-SecretKey-sign_with_randomness-fill_bytes-requires-goal,
+    sign-impl-SecretKey-sign_with_randomness-returns-goal, sign-impl-SigningContext-bytes-returns-goal,
+    sign-impl-SigningContext-new-returns-goal
+from Rattle.schnorrkel.specs use Point, affine, append_message, order
+from Rattle.schnorrkel.specs.Lemmas.Curve use Fine, Spot, opposite, opposite-fine, spot
+from Rattle.schnorrkel.specs.Lemmas.Multiples use Is, affine-is, mult, mult-fine, negative-is
+from Rattle.schnorrkel.specs.Lemmas.Signing use base-fine, base_spot
+from Rattle.schnorrkel.specs.Lemmas.Windows use both, both-fine
+from Rattle.schnorrkel.specs.Schnorrkel use sign_bytes_label, signing_context, verifies
+from Rattle.schnorrkel.contracts use sign-impl-PublicKey-verify_simple-ensures-as-written
+from RattleGenerated.Prelude use inl, inr
+from native.List use length-replicate
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- A point with Z = 1 is its x and y.
+pub kept-is : (P : Point) → P ≡ affine P.X P.Y → Is P (spot P.X P.Y)
+kept-is P e = subst (λ Q. Is Q (spot P.X P.Y)) (sym e) (affine-is (spot P.X P.Y))
+
+pub sign-impl-SigningContext-new-returns {𝓁} : sign-impl-SigningContext-new-returns-goal {𝓁}
+sign-impl-SigningContext-new-returns known = cc (known.new-t.ensures.value, known.append_message.ensures.value)
+
+pub sign-impl-SigningContext-bytes-returns {𝓁} : sign-impl-SigningContext-bytes-returns-goal {𝓁}
+sign-impl-SigningContext-bytes-returns known = cc (known.append_message.ensures.value, known.fields_of-self.is)
+
+-- ---- Signing
+
+pub sign-impl-SecretKey-sign_with_randomness-fill_bytes-requires {𝓁} :
+    sign-impl-SecretKey-sign_with_randomness-fill_bytes-requires-goal {𝓁}
+sign-impl-SecretKey-sign_with_randomness-fill_bytes-requires known = grind only (length-replicate {A = ℕ} 64 0)
+
+pub sign-impl-SecretKey-sign_with_randomness-challenge_bytes-requires {𝓁} :
+    sign-impl-SecretKey-sign_with_randomness-challenge_bytes-requires-goal {𝓁}
+sign-impl-SecretKey-sign_with_randomness-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 64 0)
+
+pub sign-impl-SecretKey-sign_with_randomness-returns {𝓁} : sign-impl-SecretKey-sign_with_randomness-returns-goal {𝓁}
+sign-impl-SecretKey-sign_with_randomness-returns known =
+    let r = known.reduce-r.result in
+    let a = mult r base_spot in
+    let fine = mult-fine r base_spot base-fine in
+    let e = known.encode_affine-big_r.ensures.value known.multiple_of_base.result a known.short.ensures.value fine
+      known.multiple_of_base.ensures.value in
+    let public = ap (λ k. k.bytes) known.fields_of-public_key.is in
+    cc (known.append_message.ensures.value, known.append_message-2.ensures.value, known.build_rng.ensures.value,
+      known.rekey_with_witness_bytes.ensures.value, known.finalize-rng.ensures.value, known.fill_bytes.ensures.out,
+      known.reduce-r.ensures.value, e.0, known.append_message-3.ensures.value, known.challenge_bytes.ensures.out,
+      known.reduce-k.ensures.value, known.mul_add.ensures.value, known.fields_of-self.is, public)
+
+pub sign-impl-Keypair-sign_with_randomness-returns {𝓁} : sign-impl-Keypair-sign_with_randomness-returns-goal {𝓁}
+sign-impl-Keypair-sign_with_randomness-returns known =
+    cc (known.sign_with_randomness.ensures.value, known.fields_of-self.is)
+
+-- ---- Verifying
+
+pub sign-impl-PublicKey-verify-challenge_bytes-requires {𝓁} : sign-impl-PublicKey-verify-challenge_bytes-requires-goal {𝓁}
+sign-impl-PublicKey-verify-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 64 0)
+
+pub sign-impl-PublicKey-verify-sum_of_multiples-requires {𝓁} :
+    sign-impl-PublicKey-verify-sum_of_multiples-requires-goal {𝓁}
+unfolding order
+sign-impl-PublicKey-verify-sum_of_multiples-requires known =
+    let k_small : known.reduce-k.result < order = rw known.reduce-k.ensures.value (omega) in
+    (omega only (k_small), omega only (known.invariant_of-signature.reduced))
+
+pub sign-impl-PublicKey-verify-returns {𝓁} : sign-impl-PublicKey-verify-returns-goal {𝓁}
+sign-impl-PublicKey-verify-returns known =
+    let P = known.fields_of-self.point in
+    let fits = known.invariant_of-self.fits in
+    let A = spot P.X P.Y in
+    let k = known.reduce-k.result in
+    let s = known.fields_of-signature.s in
+    let minus = opposite A in
+    let fine = opposite-fine A fits.1 in
+    let negated : Is known.negative.result minus =
+      subst (λ Q. Is Q minus) (sym known.negative.ensures.value) (negative-is P A (kept-is P fits.0)) in
+    let sum = known.sum_of_multiples.ensures.value minus fine negated in
+    let e = known.encode_affine-bytes.ensures.value sum.0 (both minus base_spot k s) sum.1
+      (both-fine minus base_spot k s fine base-fine) sum.2 in
+    let eq : verifies known.args.self.now known.args.t known.args.signature.now ≡ known.same.result = cc (e.0, known.same.ensures.value, known.append_message.ensures.value,
+      known.append_message-2.ensures.value, known.append_message-3.ensures.value, known.challenge_bytes.ensures.out,
+      known.reduce-k.ensures.value, known.fields_of-self.is, known.fields_of-signature.is) in
+    elim known.if-same.branch [
+      | inl way ↦ rw way.value-is (eq ∙ way.if-same.is)
+      | inr way ↦ rw way.value-is (eq ∙ way.if-same.is, refl)
+    ]
+
+pub sign-impl-PublicKey-verify_simple-returns {𝓁} : sign-impl-PublicKey-verify_simple-returns-goal {𝓁}
+sign-impl-PublicKey-verify_simple-returns known =
+    let eq = known.bytes.ensures.value
+      ∙ ap (λ c. append_message c sign_bytes_label known.args.message.now) known.new.ensures.value in
+    rw (← eq, sign-impl-PublicKey-verify_simple-ensures-as-written) known.verify.ensures.value

@@ -1,0 +1,41 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Why bytes are no key or no signature, or why a signature is refused: the variants of `schnorrkel`'s
+//! `SignatureError` that its signatures and keys use. `BytesLengthError` has no fields here.
+
+use std::fmt;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SignatureError {
+    /// The signature doesn't satisfy the equation.
+    EquationFalse,
+    /// These 32 bytes aren't the encoding of a point.
+    PointDecompressionError,
+    /// A scalar isn't below the order.
+    ScalarFormatError,
+    /// A slice doesn't have the length of the key or signature.
+    BytesLengthError,
+    /// The highest bit of the signature isn't set, so it isn't one of schnorrkel.
+    NotMarkedSchnorrkel,
+}
+
+impl fmt::Display for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SignatureError::EquationFalse => f.write_str("Verification equation failed"),
+            SignatureError::PointDecompressionError => f.write_str("Cannot decompress Ristretto point"),
+            SignatureError::ScalarFormatError => f.write_str("Cannot use scalar with high-bit set"),
+            SignatureError::BytesLengthError => f.write_str("Wrong length of bytes"),
+            SignatureError::NotMarkedSchnorrkel => f.write_str("Signature bytes not marked as a schnorrkel signature"),
+        }
+    }
+}
+
+impl fmt::Debug for SignatureError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(self, f)
+    }
+}
+
+impl std::error::Error for SignatureError {}

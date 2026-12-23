@@ -1,0 +1,39 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `sign` makes, `verifies` accepts, with the public key of the same secret number.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌<◌
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.schnorrkel.specs use Strobe, equal, order
+from Rattle.schnorrkel.specs.Lemmas.Curve use join, opposite
+from Rattle.schnorrkel.specs.Lemmas.Multiples use mult, mult-add, mult-fine, mult-mult
+from Rattle.schnorrkel.specs.Lemmas.Signing use base-fine, base-mod, base_spot, taken_back
+from Rattle.schnorrkel.specs.Schnorrkel use Secret, challenge, point_bytes, public_of, sign, verifies, with_key, witness
+from std.Bool use true
+from std.List use List
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- The equation of verifying: [k](-A) + [s]B is R, for s = r + k a and A = [a]B.
+pub equation : (r k a : ℕ)
+    → join (mult k (opposite (mult a base_spot))) (mult ((r + k * a) % order) base_spot) ≡ mult r base_spot
+equation r k a =
+    let A = mult a base_spot in
+    let fa = mult-fine a base_spot base-fine in
+    let rb = mult r base_spot in
+    let s_is : mult ((r + k * a) % order) base_spot ≡ join rb (mult k A) =
+      base-mod (r + k * a) ∙ mult-add r (k * a) base_spot base-fine
+        ∙ ap (join rb) (sym (mult-mult k a base_spot base-fine)) in
+    ap (join (mult k (opposite A))) s_is ∙ taken_back k A rb fa (mult-fine r base_spot base-fine)
+
+-- Each signature that `sign` makes for a transcript, with any random bytes, passes `verifies` for the same
+-- transcript and the public key of the secret number.
+pub signatures-verify : (secret : Secret) (t : Strobe) (random : List ℕ)
+    → verifies (public_of secret.key) t (sign secret t (public_of secret.key).bytes random) ≡ true
+signatures-verify secret t random =
+    let public = public_of secret.key in
+    let t1 = with_key t public.bytes in
+    let r = witness t1 secret.nonce random in
+    let R = point_bytes (mult r base_spot) in
+    let k = challenge t1 R in
+    ap (λ a. equal (point_bytes a) R) (equation r k secret.key) ∙ (text_eq-eq R R).1 refl

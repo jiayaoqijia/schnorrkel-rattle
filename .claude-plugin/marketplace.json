@@ -1,0 +1,15 @@
+{
+  "name": "schnorrkel-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use schnorrkel-rattle, the Schnorr signatures on Ristretto255 with Merlin transcripts of the crate schnorrkel 0.11.5, with proofs, for Rattle: expand keys from a seed, sign and verify in a signing context, and use Merlin transcripts.",
+  "plugins": [
+    {
+      "name": "schnorrkel-rattle",
+      "source": "./",
+      "description": "Use schnorrkel-rattle, the Schnorr signatures on Ristretto255 with Merlin transcripts of the crate schnorrkel 0.11.5, with proofs, for Rattle: expand keys from a seed, sign and verify in a signing context, and use Merlin transcripts."
+    }
+  ]
+}

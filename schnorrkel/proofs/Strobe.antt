@@ -1,0 +1,261 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- STROBE-128: what each step does to the state, and that the state keeps its shape.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Strobe ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.schnorrkel.crate.needs use
+    strobe-impl-Strobe128-absorb-loop-byte-preserved-goal, strobe-impl-Strobe128-begin_op-returns-clause-fits-goal,
+    strobe-impl-Strobe128-begin_op-returns-goal, strobe-impl-Strobe128-moved-returns-goal,
+    strobe-impl-Strobe128-new-returns-goal, strobe-impl-Strobe128-squeeze-loop-i-preserved-goal,
+    strobe-impl-Strobe128-squeeze-returns-clause-out-goal, strobe-impl-Strobe128-overwrite-loop-byte-preserved-goal, strobe-impl-Strobe128-permute-returns-goal,
+    strobe-impl-Strobe128-run_f-returns-goal
+from Rattle.schnorrkel.specs use
+    Fits, Squeezed, Strobe, absorb, begin_op, initial, keccak_f, meta_ad, moved, of_bytes, overwrite, rate, run_f,
+    squeeze, strobe_new, to_bytes, xor_at
+from Rattle.tiny_keccak.specs use round, round_constants, rounds
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from native.List use get_elem?, get_elem?-eq-get_or, get_or, length, length-set, replicate, set, take
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lengths
+
+pub length-to_bytes : (a : List ℕ) → length (to_bytes a) ≡ 8 * length a
+length-to_bytes [] = refl
+length-to_bytes (w ∷ rest) = omega only (length-to_bytes rest)
+
+pub length-round : (c : ℕ) (a : List ℕ) → length (round c a) ≡ 25
+length-round c a = refl
+
+pub length-keccak_f : (a : List ℕ) → length (keccak_f a) ≡ 25
+length-keccak_f a = length-round (get_or round_constants 23 0) (rounds 23 a)
+
+pub length-permuted : (a : List ℕ) → length (to_bytes (keccak_f a)) ≡ 200
+length-permuted a = length-to_bytes (keccak_f a) ∙ ap (λ n. 8 * n) (length-keccak_f a)
+
+pub length-xor_at : (L : List ℕ) (i v : ℕ) → length (xor_at L i v) ≡ length L
+length-xor_at L i v = length-set L i _
+
+-- ---- One position on
+
+pub moved-at : (s : Strobe) → s.pos + 1 ≡ rate → moved s ≡ run_f (record s { pos = s.pos + 1 })
+moved-at s h =
+    let t : eqb (s.pos + 1) rate ≡ true = (eqb-eq-true_iff (s.pos + 1) rate).1 h in
+    ap (λ b. cond b (run_f (record s { pos = s.pos + 1 })) (record s { pos = s.pos + 1 })) t
+
+pub moved-not : (s : Strobe) → s.pos + 1 < rate → moved s ≡ record s { pos = s.pos + 1 }
+moved-not s h =
+    let f : eqb (s.pos + 1) rate ≡ false = (eqb-eq-false_iff (s.pos + 1) rate).1 (λ e. absurd (omega (e, h))) in
+    ap (λ b. cond b (run_f (record s { pos = s.pos + 1 })) (record s { pos = s.pos + 1 })) f
+
+pub run_f-fits : (s : Strobe) → s.flags < 256 → Fits (run_f s)
+run_f-fits s small = (omega, omega, length-permuted (of_bytes (xor_at (xor_at (xor_at s.st s.pos s.begin) (s.pos + 1) 4) (rate + 1) 128)), small)
+
+pub moved-fits : (s : Strobe) → Fits s → Fits (moved s)
+moved-fits s fits =
+    let cases : (s.pos + 1 ≡ rate) ⊎ (s.pos + 1 < rate) = omega (fits.0) in
+    elim cases [
+      | inl e ↦ rw (moved-at s e) (run_f-fits (record s { pos = s.pos + 1 }) fits.3)
+      | inr lt ↦ rw (moved-not s lt) (lt, omega (fits.1), fits.2, fits.3)
+    ]
+
+-- ---- The answers
+
+pub strobe-impl-Strobe128-permute-returns {𝓁} : strobe-impl-Strobe128-permute-returns-goal {𝓁}
+strobe-impl-Strobe128-permute-returns known =
+    rw (known.end-self, known.keccakf_bytes.ensures.value, known.fields_of-self.is) refl
+
+pub strobe-impl-Strobe128-run_f-returns {𝓁} : strobe-impl-Strobe128-run_f-returns-goal {𝓁}
+strobe-impl-Strobe128-run_f-returns known =
+    let st = known.fields_of-self.st in
+    let pos = known.fields_of-self.pos in
+    let begin = known.fields_of-self.begin in
+    let req : (pos ≤ rate) × (begin ≤ rate) × (length st ≡ 200) =
+        subst (λ s. (s.pos ≤ rate) × (s.begin ≤ rate) × (length s.st ≡ 200)) known.fields_of-self.is known.requires in
+    let v1 = known.element-self-st.value in
+    let v2 = known.element-self-st-2.value in
+    let L1 = set st pos (bit_xor v1 begin) in
+    let L2 = set L1 (pos + 1) (bit_xor v2 4) in
+    let e1 : v1 ≡ get_or st pos 0 =
+        cc (known.element-self-st.is, get_elem?-eq-get_or st 0 {n = pos} (omega (req.0, req.2))) in
+    let e2 : v2 ≡ get_or L1 (pos + 1) 0 =
+        cc (known.element-self-st-2.is,
+          get_elem?-eq-get_or L1 0 {n = pos + 1} (omega (req.0, req.2, length-set st pos (bit_xor v1 begin)))) in
+    let e3 : known.element-self-st-3.value ≡ get_or L2 (166 + 1) 0 =
+        cc (known.element-self-st-3.is,
+          get_elem?-eq-get_or L2 0 {n = 166 + 1}
+            (omega (req.2, length-set st pos (bit_xor v1 begin), length-set L1 (pos + 1) (bit_xor v2 4)))) in
+    let same = sym known.fields_of-self-2.is ∙ known.permute.ensures.value in
+    let st2-is = ap (λ r. r.st) same in
+    let flags2-is = ap (λ r. r.flags) same in
+    known.end-self ∙ rw (st2-is, flags2-is, e3, e2, e1) (ap run_f (sym known.fields_of-self.is))
+
+pub strobe-impl-Strobe128-moved-returns {𝓁} : strobe-impl-Strobe128-moved-returns-goal {𝓁}
+strobe-impl-Strobe128-moved-returns known =
+    let fits : Fits _ = subst Fits known.fields_of-self.is known.requires in
+    elim known.if-pos-eq166.branch [
+      | inl way ↦
+          known.end-self ∙ way.self-is ∙ way.run_f.ensures.value
+            ∙ sym (ap moved known.fields_of-self.is ∙ moved-at _ way.if-pos-eq166.is)
+      | inr way ↦
+          known.end-self ∙ way.self-is
+            ∙ sym (ap moved known.fields_of-self.is ∙ moved-not _ (omega (fits.0, way.if-pos-eq166.is)))
+    ]
+
+-- ---- Absorbing and overwriting
+
+pub absorb-step : (s : Strobe) (b v : ℕ) (rest : List ℕ) → s.pos < length s.st → get_elem? s.st s.pos ≡ some v →
+    absorb (moved (record s { st = set s.st s.pos (bit_xor v b) })) rest ≡ absorb s (b ∷ rest)
+absorb-step s b v rest bound read =
+    let same : v ≡ get_or s.st s.pos 0 = cc (read, get_elem?-eq-get_or s.st 0 {n = s.pos} bound) in
+    ap (λ x. absorb (moved (record s { st = set s.st s.pos (bit_xor x b) })) rest) same
+
+pub strobe-impl-Strobe128-absorb-loop-byte-preserved {𝓁} : strobe-impl-Strobe128-absorb-loop-byte-preserved-goal {𝓁}
+strobe-impl-Strobe128-absorb-loop-byte-preserved known =
+    let fits : Fits _ = subst Fits known.fields_of-self.is known.loop-byte.invariant.1 in
+    let b = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let step : absorb known.borrow-moved.new rest ≡ absorb known.loop-byte.self (b ∷ rest) =
+        ap (λ s. absorb s rest) known.moved.ensures.value
+          ∙ absorb-step _ b known.element-self-st.value rest
+              (omega (fits.0, known.ranges-fields_of-self.self-st-length)) known.element-self-st.is
+          ∙ ap (λ s. absorb s (b ∷ rest)) (sym known.fields_of-self.is) in
+    (grind only (step, known.loop-byte.invariant.0, known.next.ensures.value, known.in-Some.is), known.moved.ensures.fits)
+
+pub strobe-impl-Strobe128-overwrite-loop-byte-preserved {𝓁} :
+    strobe-impl-Strobe128-overwrite-loop-byte-preserved-goal {𝓁}
+strobe-impl-Strobe128-overwrite-loop-byte-preserved known =
+    let b = known.in-Some.field-0.now in
+    let rest = known.borrow-next.new in
+    let step : overwrite known.borrow-moved.new rest ≡ overwrite known.loop-byte.self (b ∷ rest) =
+        ap (λ s. overwrite s rest) known.moved.ensures.value
+          ∙ ap (λ s. overwrite s (b ∷ rest)) (sym known.fields_of-self.is) in
+    (grind (step, known.loop-byte.invariant.0), known.moved.ensures.fits)
+
+-- ---- Beginning an operation
+
+abbrev pub opened : Strobe → ℕ → Strobe
+opened s f = absorb (record s { begin = s.pos + 1; flags = f }) [ s.begin, f ]
+
+pub begin_op-run : (s : Strobe) (f : ℕ) → (bit_and f 36 ≡ 0 → ⊥) → ((opened s f).pos ≡ 0 → ⊥) →
+    begin_op s f ≡ run_f (opened s f)
+begin_op-run s f a b =
+    let ta : eqb (bit_and f 36) 0 ≡ false = (eqb-eq-false_iff (bit_and f 36) 0).1 a in
+    let tb : eqb (opened s f).pos 0 ≡ false = (eqb-eq-false_iff (opened s f).pos 0).1 b in
+    rw (ta, tb) refl
+
+pub begin_op-plain : (s : Strobe) (f : ℕ) → bit_and f 36 ≡ 0 → begin_op s f ≡ opened s f
+begin_op-plain s f a =
+    let ta : eqb (bit_and f 36) 0 ≡ true = (eqb-eq-true_iff (bit_and f 36) 0).1 a in
+    rw ta refl
+
+pub begin_op-start : (s : Strobe) (f : ℕ) → (bit_and f 36 ≡ 0 → ⊥) → (opened s f).pos ≡ 0 →
+    begin_op s f ≡ opened s f
+begin_op-start s f a b =
+    let ta : eqb (bit_and f 36) 0 ≡ false = (eqb-eq-false_iff (bit_and f 36) 0).1 a in
+    let tb : eqb (opened s f).pos 0 ≡ true = (eqb-eq-true_iff (opened s f).pos 0).1 b in
+    rw (ta, tb) refl
+
+pub strobe-impl-Strobe128-begin_op-returns {𝓁} : strobe-impl-Strobe128-begin_op-returns-goal {𝓁}
+strobe-impl-Strobe128-begin_op-returns known =
+    let f = known.args.flags in
+    let old = known.args.self.old in
+    let a : known.borrow-absorb.new ≡ opened old f =
+        (rw known.old_begin.is at known.absorb.ensures.value)
+          ∙ ap (λ s. opened s f) (sym known.fields_of-self.is) in
+    let p2 : (opened old f).pos ≡ known.fields_of-self-2.pos = ap (λ r. r.pos) (sym a ∙ known.fields_of-self-2.is) in
+    elim known.after-if-flags-ne0.branch [
+      | inl way ↦
+          way.run_f.ensures.value ∙ ap run_f a
+            ∙ sym (begin_op-run old f way.if-flags-ne0.is (λ e. way.if-pos-ne0.is (sym p2 ∙ e)))
+      | inr way ↦
+          elim way.not-then-flags-ne0.branch [
+            | inl w ↦ way.end-self ∙ a ∙ sym (begin_op-plain old f w.if-flags-ne0.is)
+            | inr w ↦ way.end-self ∙ a ∙ sym (begin_op-start old f w.if-flags-ne0.is (p2 ∙ w.if-pos-ne0.is))
+          ]
+    ]
+
+pub strobe-impl-Strobe128-begin_op-returns-clause-fits {𝓁} : strobe-impl-Strobe128-begin_op-returns-clause-fits-goal {𝓁}
+strobe-impl-Strobe128-begin_op-returns-clause-fits known =
+    let fits = known.absorb.ensures.fits in
+    elim known.after-if-flags-ne0.branch [
+      | inl way ↦ subst Fits (sym way.run_f.ensures.value) (run_f-fits known.borrow-absorb.new fits.3)
+      | inr way ↦ subst Fits (sym way.end-self) fits
+    ]
+
+-- ---- The first state
+
+pub initial-is : set (set (set (set (set (set (set (set (set (set (set (set (set (set (set (set (set (set
+    (replicate 200 0) 0 1) 1 168) 2 1) 3 0) 4 1) 5 96) 6 83) 7 84) 8 82) 9 79) 10 66) 11 69) 12 118) 13 49) 14 46)
+    15 48) 16 46) 17 50 ≡ initial
+unfolding replicate
+initial-is = refl
+
+pub strobe-impl-Strobe128-new-returns {𝓁} : strobe-impl-Strobe128-new-returns-goal {𝓁}
+strobe-impl-Strobe128-new-returns known =
+    known.meta_ad.ensures.value
+      ∙ ap (λ s. meta_ad s known.args.label.now false) known.permute.ensures.value
+      ∙ ap (λ x. meta_ad (record { st = to_bytes (keccak_f (of_bytes x)); pos = 0; begin = 0; flags = 0 })
+          known.args.label.now false) initial-is
+
+-- ---- Squeezing
+
+pub squeeze-next : (s : Strobe) (n : ℕ) →
+    let q = squeeze s n in
+    ((squeeze s (suc n)).out ≡ q.out ++ [ get_or q.after.st q.after.pos 0 ])
+      × ((squeeze s (suc n)).after ≡ moved (record q.after { st = set q.after.st q.after.pos 0 }))
+squeeze-next s zero = (refl, refl)
+squeeze-next s (suc n) =
+    let ih = squeeze-next (moved (record s { st = set s.st s.pos 0 })) n in
+    (ap (λ l. get_or s.st s.pos 0 ∷ l) ih.0, ih.1)
+
+pub take-set-next : (D : List ℕ) (i v : ℕ) → i < length D → take (suc i) (set D i v) ≡ take i D ++ [ v ]
+take-set-next [] i v h = absurd (omega h)
+take-set-next (x ∷ xs) zero v h = refl
+take-set-next (x ∷ xs) (suc i) v h = ap (λ l. x ∷ l) (take-set-next xs i v (omega h))
+
+pub take-all : (D : List ℕ) → take (length D) D ≡ D
+take-all [] = refl
+take-all (x ∷ xs) = ap (λ l. x ∷ l) (take-all xs)
+
+pub strobe-impl-Strobe128-squeeze-loop-i-preserved {𝓁} : strobe-impl-Strobe128-squeeze-loop-i-preserved-goal {𝓁}
+strobe-impl-Strobe128-squeeze-loop-i-preserved known =
+    let inv = known.loop-i.invariant in
+    let S0 = known.args.self.old in
+    let i = known.loop-i.i in
+    let D = known.loop-i.data in
+    let A = (squeeze S0 i).after in
+    let st = known.fields_of-self.st in
+    let pos = known.fields_of-self.pos in
+    let v = known.element-self-st.value in
+    let selfA = sym known.fields_of-self.is ∙ inv.3 in
+    let fits : Fits _ = subst Fits known.fields_of-self.is inv.4 in
+    let read : v ≡ get_or A.st A.pos 0 =
+        cc (known.element-self-st.is,
+          get_elem?-eq-get_or st 0 {n = pos} (omega (fits.0, known.ranges-fields_of-self.self-st-length)))
+        ∙ ap (λ r. get_or r.st r.pos 0) selfA in
+    let below : i < length D = omega (known.loop-i-test.is, known.len.ensures.value) in
+    let next = squeeze-next S0 i in
+    let succ : i + 1 ≡ suc i = omega in
+    rw (known.i.is, succ)
+      (omega (length-set D i v, inv.0, inv.1, below),
+       omega (inv.0, inv.1, below),
+       take-set-next D i v below ∙ rw (inv.2, read) (sym next.0),
+       known.moved.ensures.value ∙ ap (λ r. moved (record r { st = set r.st r.pos 0 })) selfA ∙ sym next.1,
+       known.moved.ensures.fits)
+
+pub strobe-impl-Strobe128-squeeze-returns-clause-out {𝓁} : strobe-impl-Strobe128-squeeze-returns-clause-out-goal {𝓁}
+strobe-impl-Strobe128-squeeze-returns-clause-out known =
+    let inv = known.loop-i.invariant in
+    let D = known.loop-i.data in
+    let all : known.loop-i.i ≡ length D = omega (known.loop-i-test.is, known.len.ensures.value, inv.0, inv.1) in
+    let size : known.loop-i.i ≡ length known.args.data.old = all ∙ inv.0 in
+    known.end-data ∙ sym (take-all D) ∙ ap (λ n. take n D) (sym all) ∙ inv.2
+      ∙ ap (λ n. (squeeze known.args.self.old n).out) size

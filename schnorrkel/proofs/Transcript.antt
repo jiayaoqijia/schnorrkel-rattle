@@ -1,0 +1,50 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Merlin's transcripts: each function is its STROBE operations, one after the other.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Transcript ⦃this_target : ThisTarget⦄ where
+
+from Rattle.schnorrkel.crate.needs use
+    transcript-impl-Transcript-append_message-returns-goal,
+    transcript-impl-Transcript-challenge_bytes-returns-clause-after-goal,
+    transcript-impl-Transcript-challenge_bytes-returns-clause-out-goal,
+    transcript-impl-Transcript-new-returns-goal,
+    transcript-impl-TranscriptRng-fill_bytes-returns-clause-after-goal,
+    transcript-impl-TranscriptRng-fill_bytes-returns-clause-out-goal,
+    transcript-impl-TranscriptRngBuilder-finalize-returns-goal,
+    transcript-impl-TranscriptRngBuilder-rekey_with_witness_bytes-returns-goal
+
+pub transcript-impl-Transcript-append_message-returns {𝓁} : transcript-impl-Transcript-append_message-returns-goal {𝓁}
+transcript-impl-Transcript-append_message-returns known =
+    cc (known.end-self, known.ad.ensures.value, known.meta_ad-2.ensures.value, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-self.is)
+
+pub transcript-impl-Transcript-new-returns {𝓁} : transcript-impl-Transcript-new-returns-goal {𝓁}
+transcript-impl-Transcript-new-returns known =
+    cc (known.append_message.ensures.value, known.new.ensures.value)
+
+pub transcript-impl-Transcript-challenge_bytes-returns-clause-out {𝓁} : transcript-impl-Transcript-challenge_bytes-returns-clause-out-goal {𝓁}
+transcript-impl-Transcript-challenge_bytes-returns-clause-out known =
+    cc (known.end-dest, known.prf.ensures.out, known.meta_ad-2.ensures.value, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-self.is)
+
+pub transcript-impl-Transcript-challenge_bytes-returns-clause-after {𝓁} : transcript-impl-Transcript-challenge_bytes-returns-clause-after-goal {𝓁}
+transcript-impl-Transcript-challenge_bytes-returns-clause-after known =
+    cc (known.end-self, known.prf.ensures.after, known.meta_ad-2.ensures.value, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-self.is)
+
+pub transcript-impl-TranscriptRngBuilder-rekey_with_witness_bytes-returns {𝓁} : transcript-impl-TranscriptRngBuilder-rekey_with_witness_bytes-returns-goal {𝓁}
+transcript-impl-TranscriptRngBuilder-rekey_with_witness_bytes-returns known =
+    cc (known.key.ensures.value, known.meta_ad-2.ensures.value, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-b.is)
+
+pub transcript-impl-TranscriptRngBuilder-finalize-returns {𝓁} : transcript-impl-TranscriptRngBuilder-finalize-returns-goal {𝓁}
+transcript-impl-TranscriptRngBuilder-finalize-returns known =
+    cc (known.key.ensures.value, known.meta_ad.ensures.value, known.fields_of-b.is)
+
+pub transcript-impl-TranscriptRng-fill_bytes-returns-clause-out {𝓁} : transcript-impl-TranscriptRng-fill_bytes-returns-clause-out-goal {𝓁}
+transcript-impl-TranscriptRng-fill_bytes-returns-clause-out known =
+    cc (known.end-dest, known.prf.ensures.out, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-self.is)
+
+pub transcript-impl-TranscriptRng-fill_bytes-returns-clause-after {𝓁} : transcript-impl-TranscriptRng-fill_bytes-returns-clause-after-goal {𝓁}
+transcript-impl-TranscriptRng-fill_bytes-returns-clause-after known =
+    cc (known.end-self, known.prf.ensures.after, known.meta_ad.ensures.value, known.le32-size.ensures.value, known.len.ensures.value, known.fields_of-self.is)
+

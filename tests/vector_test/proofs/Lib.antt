@@ -1,0 +1,49 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The test's calls are short enough for Merlin, which counts in 32 bits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto, with_lists
+from Rattle.vector_test.crate.needs use
+    case-challenge_bytes-requires-goal, case-new-t-requires-goal, worked-check-append_message-requires-goal,
+    worked-check-challenge_bytes-requires-goal, worked-check-new-t-requires-goal, signed-verify_simple-requires-goal,
+    signed-verify_simple-2-requires-goal, signed-verify_simple-then-good-requires-goal
+from native.List use length-replicate
+
+pub ruleset default_tactic = (auto)
+
+pub case-new-t-requires {𝓁} : case-new-t-requires-goal {𝓁}
+case-new-t-requires known = omega
+
+pub case-challenge_bytes-requires {𝓁} : case-challenge_bytes-requires-goal {𝓁}
+case-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 32 0)
+
+pub worked-check-new-t-requires {𝓁} : worked-check-new-t-requires-goal {𝓁}
+worked-check-new-t-requires known = omega
+
+pub worked-check-append_message-requires {𝓁} : worked-check-append_message-requires-goal {𝓁}
+worked-check-append_message-requires known = omega
+
+pub worked-check-challenge_bytes-requires {𝓁} : worked-check-challenge_bytes-requires-goal {𝓁}
+worked-check-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 32 0)
+
+
+pub signed-verify_simple-requires {𝓁} : signed-verify_simple-requires-goal {𝓁}
+signed-verify_simple-requires known =
+    record { unnamed-1 = omega only (known.len.ensures.value, known.if-len-ge4294967296.is);
+      unnamed-2 = omega only (known.len-else-len-ge4294967296.ensures.value, known.if-len-ge4294967295.is) }
+
+pub signed-verify_simple-then-good-requires {𝓁} : signed-verify_simple-then-good-requires-goal {𝓁}
+signed-verify_simple-then-good-requires known =
+    record { unnamed-1 = omega only (known.len.ensures.value, known.if-len-ge4294967296.is);
+      unnamed-2 = omega only (known.len-else-len-ge4294967296.ensures.value, known.if-len-ge4294967295.is) }
+
+pub signed-verify_simple-2-requires {𝓁} : signed-verify_simple-2-requires-goal {𝓁}
+signed-verify_simple-2-requires known =
+    record { unnamed-1 = omega only (known.len.ensures.value, known.if-len-ge4294967296.is);
+      unnamed-2 = grind only (with_lists, known.deref.ensures.value, known.push.ensures.value, known.to_vec-other.ensures.value,
+       known.len-else-len-ge4294967296.ensures.value, known.if-len-ge4294967295.is) }

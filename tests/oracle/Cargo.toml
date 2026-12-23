@@ -1,0 +1,12 @@
+# Writes cases for the vector test, with the keys and signatures that the Rust crate makes.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+schnorrkel = { version = "=0.11.5", default-features = false, features = ["std", "getrandom"] }
+merlin = "=3.0.0"
+rand_core = "0.6"

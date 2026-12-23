@@ -1,0 +1,189 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! STROBE-128 as the Rust crate `merlin` 3.0.0 has it, in `src/strobe.rs`: the operations meta-AD, AD, PRF and KEY,
+//! on a state of 200 bytes that Keccak-f[1600] permutes after every 166.
+//!
+//! `merlin` checks that a continued operation keeps its flags, and panics if not. Here only `Transcript` calls these
+//! functions, always with the right flags, so there is no check.
+
+use std::marker::Model;
+use tiny_keccak::keccakf_bytes;
+
+const RATE: usize = 166;
+
+/// The state, the position in the block, where the operation began, and its flags. Contracts see a `specs.Strobe`.
+#[derive(Clone, Copy)]
+pub(crate) struct Strobe128 {
+    st: [u8; 200],
+    pos: usize,
+    begin: usize,
+    flags: u8,
+}
+
+impl Model for Strobe128 {
+    ghost Value = { specs.Strobe };
+    ghost Strobe128 = { λ st pos begin flags. record { st = st; pos = pos; begin = begin; flags = flags } };
+}
+
+impl Strobe128 {
+    /// Keccak-f[1600] on the 200 bytes, as 25 words, the lowest byte first
+    fn permute(&mut self)
+        ensures { self.new ≡ record self.old { st = specs.to_bytes (specs.keccak_f (specs.of_bytes self.old.st)) } }
+    {
+        keccakf_bytes(&mut self.st);
+    }
+
+    /// The padding and the permutation, at the end of a block
+    fn run_f(&mut self)
+        requires { (self.old.pos ≤ specs.rate) × (self.old.begin ≤ specs.rate) × (length self.old.st ≡ 200) }
+        ensures { self.new ≡ specs.run_f self.old }
+    {
+        self.st[self.pos] ^= self.begin as u8;
+        self.st[self.pos + 1] ^= 0x04;
+        self.st[RATE + 1] ^= 0x80;
+        self.permute();
+        self.pos = 0;
+        self.begin = 0;
+    }
+
+    /// One position on, and the permutation at the end of the rate
+    #[inline(always)]
+    fn moved(&mut self)
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.moved self.old }
+        ensures fits { specs.Fits self.new }
+    {
+        self.pos += 1;
+        if self.pos == RATE {
+            self.run_f();
+        }
+    }
+
+    fn absorb(&mut self, data: &[u8])
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.absorb self.old data.now }
+        ensures fits { specs.Fits self.new }
+    {
+        for &byte in data {
+            self.st[self.pos] ^= byte;
+            self.moved();
+        }
+    }
+
+    fn overwrite(&mut self, data: &[u8])
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.overwrite self.old data.now }
+        ensures fits { specs.Fits self.new }
+    {
+        for &byte in data {
+            self.st[self.pos] = byte;
+            self.moved();
+        }
+    }
+
+    fn squeeze(&mut self, data: &mut [u8])
+        requires { specs.Fits self.old }
+        ensures { length data.new ≡ length data.old }
+        ensures fits { specs.Fits self.new }
+        ensures out { data.new ≡ (specs.squeeze self.old (length data.old)).out }
+        ensures after { self.new ≡ (specs.squeeze self.old (length data.old)).after }
+    {
+        let mut i = 0;
+        while i < data.len() {
+            data[i] = self.st[self.pos];
+            self.st[self.pos] = 0;
+            self.moved();
+            i += 1;
+        }
+    }
+
+    fn begin_op(&mut self, flags: u8)
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.begin_op self.old flags }
+        ensures fits { specs.Fits self.new }
+    {
+        let old_begin = self.begin as u8;
+        self.begin = self.pos + 1;
+        self.flags = flags;
+        self.absorb(&[old_begin, flags]);
+        if flags & 36 != 0 && self.pos != 0 {
+            self.run_f();
+        }
+    }
+
+    pub(crate) fn new(label: &[u8]) -> Strobe128
+        ensures { result ≡ specs.strobe_new label.now }
+        ensures fits { specs.Fits result }
+    {
+        let mut st = [0u8; 200];
+        st[0] = 1;
+        st[1] = 168;
+        st[2] = 1;
+        st[3] = 0;
+        st[4] = 1;
+        st[5] = 96;
+        st[6] = 83;
+        st[7] = 84;
+        st[8] = 82;
+        st[9] = 79;
+        st[10] = 66;
+        st[11] = 69;
+        st[12] = 118;
+        st[13] = 49;
+        st[14] = 46;
+        st[15] = 48;
+        st[16] = 46;
+        st[17] = 50;
+        let mut s = Strobe128 { st, pos: 0, begin: 0, flags: 0 };
+        s.permute();
+        s.meta_ad(label, false);
+        s
+    }
+
+    pub(crate) fn meta_ad(&mut self, data: &[u8], more: bool)
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.meta_ad self.old data.now more }
+        ensures fits { specs.Fits self.new }
+    {
+        if !more {
+            self.begin_op(18);
+        }
+        self.absorb(data);
+    }
+
+    pub(crate) fn ad(&mut self, data: &[u8], more: bool)
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.ad self.old data.now more }
+        ensures fits { specs.Fits self.new }
+    {
+        if !more {
+            self.begin_op(2);
+        }
+        self.absorb(data);
+    }
+
+    pub(crate) fn prf(&mut self, data: &mut [u8], more: bool)
+        requires { specs.Fits self.old }
+        ensures { length data.new ≡ length data.old }
+        ensures fits { specs.Fits self.new }
+        ensures out { data.new ≡ (specs.prf self.old (length data.old) more).out }
+        ensures after { self.new ≡ (specs.prf self.old (length data.old) more).after }
+    {
+        if !more {
+            self.begin_op(7);
+        }
+        self.squeeze(data);
+    }
+
+    pub(crate) fn key(&mut self, data: &[u8], more: bool)
+        requires { specs.Fits self.old }
+        ensures { self.new ≡ specs.key self.old data.now more }
+        ensures fits { specs.Fits self.new }
+    {
+        if !more {
+            self.begin_op(6);
+        }
+        self.overwrite(data);
+    }
+}

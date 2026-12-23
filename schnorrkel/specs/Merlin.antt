@@ -1,0 +1,140 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- STROBE-128 as the Rust crate `merlin` 3.0.0 has it (`src/strobe.rs`), and Merlin's transcripts on it
+-- (`src/transcript.rs`). The state is 200 bytes, Keccak-f[1600] of tiny-keccak-rattle permutes it, and the rate is
+-- 166 bytes. Only the operations that Merlin uses are here: meta-AD, AD, PRF and KEY, without the flag T.
+
+from Prim.Native.Nat use bit_and, bit_xor, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≤◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian
+from Rattle.tiny_keccak.specs use keccak_f, of_bytes, to_bytes
+from native.Bool use eqb
+from native.List use get_or, length, replicate, set
+from std.Bool use Bool, cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+-- The state, the position in the block, where the operation began, and its flags
+pub record Strobe : Type 0 where
+  pub st : List ℕ
+  pub pos : ℕ
+  pub begin : ℕ
+  pub flags : ℕ
+
+abbrev pub rate : ℕ
+rate = 166
+
+-- Where code keeps the position and the start: in the block, so that the bytes after them are in the state too
+abbrev pub Fits : Strobe → Type 0
+Fits s = (s.pos < rate) × (s.begin ≤ rate) × (length s.st ≡ 200) × (s.flags < 256)
+
+-- The byte at i of the state xor v
+abbrev pub xor_at : List ℕ → ℕ → ℕ → List ℕ
+xor_at L i v = set L i (bit_xor (get_or L i 0) v)
+
+-- The end of a block: the padding, and the permutation
+abbrev pub run_f : Strobe → Strobe
+run_f s =
+    let padded = xor_at (xor_at (xor_at s.st s.pos s.begin) (s.pos + 1) 4) (rate + 1) 128 in
+    record { st = to_bytes (keccak_f (of_bytes padded)); pos = 0; begin = 0; flags = s.flags }
+
+-- One position on, and the permutation at the end of the rate
+abbrev pub moved : Strobe → Strobe
+moved s = cond (eqb (s.pos + 1) rate) (run_f (record s { pos = s.pos + 1 })) (record s { pos = s.pos + 1 })
+
+abbrev pub absorb : Strobe → List ℕ → Strobe
+absorb s [] = s
+absorb s (b ∷ bs) = absorb (moved (record s { st = xor_at s.st s.pos b })) bs
+
+abbrev pub overwrite : Strobe → List ℕ → Strobe
+overwrite s [] = s
+overwrite s (b ∷ bs) = overwrite (moved (record s { st = set s.st s.pos b })) bs
+
+-- n bytes of output, each of which is then 0 in the state
+pub record Squeezed : Type 0 where
+  pub out : List ℕ
+  pub after : Strobe
+
+abbrev pub squeeze : Strobe → ℕ → Squeezed
+squeeze s zero = record { out = []; after = s }
+squeeze s (suc n) =
+    let rest = squeeze (moved (record s { st = set s.st s.pos 0 })) n in
+    record { out = get_or s.st s.pos 0 ∷ rest.out; after = rest.after }
+
+-- The flags of the operations: I = 1, A = 2, C = 4, M = 16, K = 32
+abbrev pub flag_meta_ad : ℕ
+flag_meta_ad = 18
+
+abbrev pub flag_ad : ℕ
+flag_ad = 2
+
+abbrev pub flag_prf : ℕ
+flag_prf = 7
+
+abbrev pub flag_key : ℕ
+flag_key = 6
+
+-- A new operation: the old start and the flags go in, and with C or K the block ends
+abbrev pub begin_op : Strobe → ℕ → Strobe
+begin_op s flags =
+    let s1 = absorb (record s { begin = s.pos + 1; flags = flags }) [ s.begin, flags ] in
+    cond (eqb (bit_and flags 36) 0) s1 (cond (eqb s1.pos 0) s1 (run_f s1))
+
+abbrev pub started : Strobe → ℕ → Bool → Strobe
+started s flags more = cond more s (begin_op s flags)
+
+abbrev pub meta_ad : Strobe → List ℕ → Bool → Strobe
+meta_ad s bytes more = absorb (started s flag_meta_ad more) bytes
+
+abbrev pub ad : Strobe → List ℕ → Bool → Strobe
+ad s bytes more = absorb (started s flag_ad more) bytes
+
+abbrev pub prf : Strobe → ℕ → Bool → Squeezed
+prf s n more = squeeze (started s flag_prf more) n
+
+abbrev pub key : Strobe → List ℕ → Bool → Strobe
+key s bytes more = overwrite (started s flag_key more) bytes
+
+-- The first state: the parameters and the name of the version, permuted, then the protocol's label as meta-AD
+abbrev pub initial : List ℕ
+initial =
+    [ 1, 168, 1, 0, 1, 96, 83, 84, 82, 79, 66, 69, 118, 49, 46, 48, 46, 50 ] ++ replicate 182 0
+
+abbrev pub strobe_new : List ℕ → Strobe
+strobe_new label = meta_ad (record { st = to_bytes (keccak_f (of_bytes initial)); pos = 0; begin = 0; flags = 0 }) label false
+
+-- ---- Merlin's transcripts
+
+-- A length as 4 bytes, the lowest first
+abbrev pub le32 : ℕ → List ℕ
+le32 n = little_endian 4 n
+
+-- "Merlin v1.0"
+abbrev pub merlin_label : List ℕ
+merlin_label = [ 77, 101, 114, 108, 105, 110, 32, 118, 49, 46, 48 ]
+
+-- "dom-sep"
+abbrev pub dom_sep : List ℕ
+dom_sep = [ 100, 111, 109, 45, 115, 101, 112 ]
+
+abbrev pub append_message : Strobe → List ℕ → List ℕ → Strobe
+append_message s label message = ad (meta_ad (meta_ad s label false) (le32 (length message)) true) message false
+
+abbrev pub transcript_new : List ℕ → Strobe
+transcript_new label = append_message (strobe_new merlin_label) dom_sep label
+
+abbrev pub challenge_bytes : Strobe → List ℕ → ℕ → Squeezed
+challenge_bytes s label n = prf (meta_ad (meta_ad s label false) (le32 n) true) n false
+
+abbrev pub rekey_with_witness_bytes : Strobe → List ℕ → List ℕ → Strobe
+rekey_with_witness_bytes s label witness = key (meta_ad (meta_ad s label false) (le32 (length witness)) true) witness false
+
+-- "rng"
+abbrev pub rng_label : List ℕ
+rng_label = [ 114, 110, 103 ]
+
+abbrev pub finalize : Strobe → List ℕ → Strobe
+finalize s random = key (meta_ad s rng_label false) random false
+
+abbrev pub fill_bytes : Strobe → ℕ → Squeezed
+fill_bytes s n = prf (meta_ad s (le32 n) false) n false

@@ -1,0 +1,33 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The benchmark's inputs are short enough for Merlin, which counts in 32 bits.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.bench.crate.needs use
+    api-sign-signing_context-requires-goal, api-sign-bytes-requires-goal, api-verify-verify_simple-requires-goal, api-challenge-new-t-requires-goal, api-challenge-append_message-requires-goal, api-challenge-challenge_bytes-requires-goal
+from native.List use length-replicate
+
+pub ruleset default_tactic = (auto)
+
+pub api-sign-signing_context-requires {𝓁} : api-sign-signing_context-requires-goal {𝓁}
+api-sign-signing_context-requires known = omega
+
+pub api-sign-bytes-requires {𝓁} : api-sign-bytes-requires-goal {𝓁}
+api-sign-bytes-requires known = omega
+
+pub api-verify-verify_simple-requires {𝓁} : api-verify-verify_simple-requires-goal {𝓁}
+api-verify-verify_simple-requires known = record { unnamed-1 = omega; unnamed-2 = omega }
+
+pub api-challenge-new-t-requires {𝓁} : api-challenge-new-t-requires-goal {𝓁}
+api-challenge-new-t-requires known = omega
+
+pub api-challenge-append_message-requires {𝓁} : api-challenge-append_message-requires-goal {𝓁}
+api-challenge-append_message-requires known = omega
+
+pub api-challenge-challenge_bytes-requires {𝓁} : api-challenge-challenge_bytes-requires-goal {𝓁}
+api-challenge-challenge_bytes-requires known = grind only (length-replicate {A = ℕ} 32 0)

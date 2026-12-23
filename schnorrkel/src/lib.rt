@@ -1,0 +1,33 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Schnorr signatures on Ristretto255 with Merlin transcripts, with the interface of the Rust crate `schnorrkel`.
+//!
+//! `specs/Schnorrkel.antt` says what keys and signatures are and which signatures are valid, over the STROBE-128 and
+//! Merlin transcripts of `specs/Merlin.antt` and the Ristretto255 encoding of `specs/Ristretto.antt`. The contracts say
+//! that each function here gives exactly that.
+//!
+//! No proof covers how long anything takes. Don't use this with keys that matter.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod bytes;
+mod error;
+mod field;
+mod keys;
+mod point;
+mod ristretto;
+mod scalar;
+mod sign;
+mod strobe;
+mod table;
+mod transcript;
+
+pub use error::SignatureError;
+pub use keys::{
+    ExpansionMode, KEYPAIR_LENGTH, Keypair, MINI_SECRET_KEY_LENGTH, MiniSecretKey, PUBLIC_KEY_LENGTH, PublicKey,
+    SECRET_KEY_LENGTH, SecretKey,
+};
+pub use sign::{SIGNATURE_LENGTH, Signature, SigningContext, signing_context};
+pub use transcript::Transcript;

@@ -1,0 +1,240 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Signing contexts, signatures, signing and verifying, as in `schnorrkel`'s `src/context.rs` and `src/sign.rs`.
+
+use std::marker::Model;
+
+use crate::bytes::{load, same, store};
+use crate::error::SignatureError;
+use crate::keys::{Keypair, PublicKey, SecretKey};
+use crate::point::{multiple_of_base, negative, sum_of_multiples};
+use crate::ristretto::encode_affine;
+use crate::scalar::{Number, mul_add, reduce};
+use crate::transcript::Transcript;
+
+ghost {
+    from Rattle.schnorrkel.specs.Schnorrkel use
+        Sig, marked, sign, sign_bytes_label, signature_bytes, signature_of, signing_context, verifies
+};
+ghost { from Rattle.schnorrkel.specs use append_message, of_little_endian, Strobe };
+ghost { from native.List use drop, take };
+
+/// How many bytes a signature has.
+pub const SIGNATURE_LENGTH: usize = 64;
+
+/// A transcript with the context of an application, to which each message is added.
+#[derive(Clone, Copy)]
+pub struct SigningContext {
+    t: Transcript,
+}
+
+impl Model for SigningContext {
+    ghost Value = { Strobe };
+    ghost SigningContext = { λ t. t };
+}
+
+/// `SigningContext::new`.
+pub fn signing_context(context: &[u8]) -> SigningContext
+    requires { length context.now < 2 ^ 32 }
+    ensures { result ≡ signing_context context.now }
+{
+    SigningContext::new(context)
+}
+
+impl SigningContext {
+    /// A transcript "SigningContext" with the context under the empty label.
+    pub fn new(context: &[u8]) -> SigningContext
+        requires { length context.now < 2 ^ 32 }
+        ensures { result ≡ signing_context context.now }
+    {
+        let mut t = Transcript::new(b"SigningContext");
+        t.append_message(b"", context);
+        SigningContext { t }
+    }
+
+    /// The transcript of a message, under the label "sign-bytes".
+    pub fn bytes(&self, message: &[u8]) -> Transcript
+        requires { length message.now < 2 ^ 32 }
+        ensures { result ≡ append_message self.now sign_bytes_label message.now }
+    {
+        let mut t = self.t;
+        t.append_message(b"sign-bytes", message);
+        t
+    }
+}
+
+/// A signature: R, a point as 32 bytes, and s, below the order.
+#[derive(Clone, Copy)]
+pub struct Signature {
+    pub(crate) r: [u8; 32],
+    pub(crate) s: Number,
+    ghost reduced: { s < specs.order },
+}
+
+impl Model for Signature {
+    ghost Value = { Sig };
+    ghost Signature = { λ r s. record { R = r; s = s } };
+}
+
+impl Signature {
+    /// R, then s with its highest bit set.
+    pub fn to_bytes(&self) -> [u8; 64]
+        ensures { result ≡ signature_bytes self.now }
+    {
+        let s = self.s;
+        let mut bytes = [0; 64];
+        let (r, high) = bytes.split_at_mut(32);
+        r.copy_from_slice(&self.r);
+        high.copy_from_slice(&store(Number { w0: s.w0, w1: s.w1, w2: s.w2, w3: s.w3 + (1 << 63) }));
+        bytes
+    }
+
+    /// The signature of 64 bytes whose highest bit is set, with s below the order. The bytes of R aren't looked at.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Signature, SignatureError>
+        ensures {
+            elim result [
+              | Ok signature ↦
+                (length bytes.now ≡ 64) × (marked bytes.now ≡ true) × (signature ≡ signature_of bytes.now)
+                × ((signature_of bytes.now).s < specs.order)
+              | Err error ↦
+                ((length bytes.now ≢ 64) × (error ≡ types.BytesLengthError))
+                ⊎ ((length bytes.now ≡ 64) × (marked bytes.now ≡ false) × (error ≡ types.NotMarkedSchnorrkel))
+                ⊎ ((length bytes.now ≡ 64) × (marked bytes.now ≡ true)
+                   × (specs.order ≤ (signature_of bytes.now).s) × (error ≡ types.ScalarFormatError))
+            ]
+        }
+    {
+        let Some(bytes) = bytes.as_array::<64>() else { return Err(SignatureError::BytesLengthError) };
+        let (r, high) = bytes.split_at(32);
+        let n = load(high.as_array().unwrap());
+        if n.w3 < (1 << 63) {
+            return Err(SignatureError::NotMarkedSchnorrkel);
+        }
+        let s = Number { w0: n.w0, w1: n.w1, w2: n.w2, w3: n.w3 - (1 << 63) };
+        if !s.is_reduced() {
+            return Err(SignatureError::ScalarFormatError);
+        }
+        Ok(Signature { r: *r.as_array().unwrap(), s })
+    }
+}
+
+impl SecretKey {
+    /// Signs the transcript, with 32 random bytes that go into the nonce along with the key's own nonce and the
+    /// transcript. The source has no branch and no place in memory that depends on the key, the nonce or the random
+    /// bytes, but no proof covers the time that this takes, and the compiler may add branches.
+    pub fn sign_with_randomness(&self, t: Transcript, public_key: &PublicKey, random: &[u8; 32]) -> Signature
+        ensures { result ≡ sign self.now t public_key.now.bytes random.now }
+    {
+        let mut t = t;
+        t.append_message(b"proto-name", b"Schnorr-sig");
+        t.append_message(b"sign:pk", &public_key.bytes);
+        let mut rng = t.build_rng().rekey_with_witness_bytes(b"signing", &self.nonce).finalize(random);
+        let mut wide = [0u8; 64];
+        rng.fill_bytes(&mut wide);
+        let r = reduce(&wide);
+        let (big_r, _, _) = encode_affine(multiple_of_base(r).short());
+        t.append_message(b"sign:R", &big_r);
+        let mut wide = [0u8; 64];
+        t.challenge_bytes(b"sign:c", &mut wide);
+        let k = reduce(&wide);
+        Signature { r: big_r, s: mul_add(k, self.key, r) }
+    }
+
+    /// Signs the transcript with 32 bytes from the system's generator. The program ends if it has none.
+    #[partial]
+    #[unconfined]
+    pub fn sign(&self, t: Transcript, public_key: &PublicKey) -> Signature {
+        let mut random = [0u8; 32];
+        if getrandom::fill(&mut random).is_err() {
+            panic!("getrandom::fill() failed.");
+        }
+        self.sign_with_randomness(t, public_key, &random)
+    }
+
+    /// Signs the message in the context.
+    #[partial]
+    #[unconfined]
+    pub fn sign_simple(&self, context: &[u8], message: &[u8], public_key: &PublicKey) -> Signature
+        requires { length context.now < 2 ^ 32 }
+        requires { length message.now < 2 ^ 32 }
+    {
+        self.sign(SigningContext::new(context).bytes(message), public_key)
+    }
+}
+
+impl PublicKey {
+    /// Whether R is the encoding of k(-A) + sB, with k from the transcript. It looks only at public values, and takes
+    /// a time that depends on them.
+    pub fn verify(&self, t: Transcript, signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ verifies self.now t signature.now ≡ true
+              | Err error ↦ (verifies self.now t signature.now ≡ false) × (error ≡ types.EquationFalse)
+            ]
+        }
+    {
+        let mut t = t;
+        t.append_message(b"proto-name", b"Schnorr-sig");
+        t.append_message(b"sign:pk", &self.bytes);
+        t.append_message(b"sign:R", &signature.r);
+        let mut wide = [0u8; 64];
+        t.challenge_bytes(b"sign:c", &mut wide);
+        let k = reduce(&wide);
+        let (bytes, _, _) = encode_affine(sum_of_multiples(k, negative(self.point), signature.s));
+        if same(&bytes, &signature.r) { Ok(()) } else { Err(SignatureError::EquationFalse) }
+    }
+
+    /// Verifies the signature of the message in the context.
+    pub fn verify_simple(&self, context: &[u8], message: &[u8], signature: &Signature) -> Result<(), SignatureError>
+        requires { length context.now < 2 ^ 32 }
+        requires { length message.now < 2 ^ 32 }
+        ensures {
+            elim result [
+              | Ok _ ↦ verifies self.now (append_message (signing_context context.now) sign_bytes_label message.now)
+                  signature.now ≡ true
+              | Err error ↦
+                (verifies self.now (append_message (signing_context context.now) sign_bytes_label message.now)
+                  signature.now ≡ false)
+                × (error ≡ types.EquationFalse)
+            ]
+        }
+    {
+        self.verify(SigningContext::new(context).bytes(message), signature)
+    }
+}
+
+impl Keypair {
+    /// `SecretKey::sign_with_randomness` with the pair's public key.
+    pub fn sign_with_randomness(&self, t: Transcript, random: &[u8; 32]) -> Signature
+        ensures { result ≡ sign self.now.secret t self.now.public.bytes random.now }
+    {
+        self.secret.sign_with_randomness(t, &self.public, random)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn sign(&self, t: Transcript) -> Signature {
+        self.secret.sign(t, &self.public)
+    }
+
+    #[partial]
+    #[unconfined]
+    pub fn sign_simple(&self, context: &[u8], message: &[u8]) -> Signature
+        requires { length context.now < 2 ^ 32 }
+        requires { length message.now < 2 ^ 32 }
+    {
+        self.secret.sign_simple(context, message, &self.public)
+    }
+
+    pub fn verify(&self, t: Transcript, signature: &Signature) -> Result<(), SignatureError>
+        ensures {
+            elim result [
+              | Ok _ ↦ verifies self.now.public t signature.now ≡ true
+              | Err error ↦ (verifies self.now.public t signature.now ≡ false) × (error ≡ types.EquationFalse)
+            ]
+        }
+    {
+        self.public.verify(t, signature)
+    }
+}
